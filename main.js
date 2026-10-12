@@ -1,12 +1,23 @@
 /**
  * main.js — Application Entry Point
  *
- * Wires up all modules: rendering, filtering, animations, and modal logic.
+ * Wires up all modules: rendering, filtering, animations, the project modal
+ * (gallery + lightbox), and deep links (#/projects/<id>).
  * This is the only file imported by index.html.
  */
 
-import { renderGrid, buildLinksHTML } from './modules/render.js';
-import { PROJECTS } from './data/projects.js';
+import { renderGrid, buildLinksHTML, buildVisibilityHTML } from './modules/render.js';
+import { PROJECTS, findProject } from './data/projects.js';
+import {
+    initGallery,
+    showGallery,
+    clearGallery,
+    handleGalleryKey,
+    isLightboxOpen,
+    closeLightbox,
+    escapeHTML,
+} from './modules/gallery.js';
+import { createProjectRouter, projectUrl } from './modules/router.js';
 import {
     initFadeInObserver,
     initNavbarScroll,
@@ -15,199 +26,221 @@ import {
     initCrossfadeAnimation,
 } from './modules/animations.js';
 
+const PAGE_SIZE = 4;
+const COPY_FEEDBACK_MS = 2000;
+const BASE_TITLE = document.title;
+
 document.addEventListener('DOMContentLoaded', () => {
 
-    // ── MODAL LOGIC ─────────────────────────────────────────
+    // ── MODAL ───────────────────────────────────────────────
     const modal = document.getElementById('project-modal');
-    const modalTitle = document.getElementById('modal-title');
-    const modalSubtitle = document.getElementById('modal-subtitle');
-    const modalDesc = document.getElementById('modal-description');
-    const modalTags = document.getElementById('modal-tags');
-    const modalHighlights = document.getElementById('modal-highlights');
-    const modalImageContainer = document.getElementById('modal-image-container');
-    const modalLinks = document.getElementById('modal-links');
+    const el = {
+        title: document.getElementById('modal-title'),
+        subtitle: document.getElementById('modal-subtitle'),
+        meta: document.getElementById('modal-meta'),
+        desc: document.getElementById('modal-description'),
+        tags: document.getElementById('modal-tags'),
+        highlights: document.getElementById('modal-highlights'),
+        highlightsTitle: document.querySelector('.modal-highlights-title'),
+        links: document.getElementById('modal-links'),
+        note: document.getElementById('modal-note'),
+        copyBtn: document.getElementById('modal-copy-link'),
+        container: modal.querySelector('.modal-container'),
+    };
 
-    const openModal = (projectId) => {
-        const project = PROJECTS.find(p => p.id === projectId);
-        if (!project) return;
+    initGallery(document.getElementById('modal-gallery'), document.getElementById('lightbox'));
 
-        // Populate Text
-        modalTitle.textContent = project.title;
-        modalSubtitle.textContent = project.subtitle || project.category;
-        modalDesc.textContent = project.description;
+    let openProjectId = null;
+    let lastFocused = null;
 
-        // Populate Tags
-        modalTags.innerHTML = project.techStack
-            .map(t => `<span class="project-tag">${t}</span>`)
-            .join('');
-
-        // Populate Highlights
-        if (project.highlights && project.highlights.length > 0) {
-            modalHighlights.style.display = 'block';
-            modalHighlights.innerHTML = project.highlights
-                .map(h => `<li>${h}</li>`) // Icons handled by CSS list-style or manual SVG? Let's use simple bullets for now
-                .join('');
-            document.querySelector('.modal-highlights-title').style.display = 'block';
-        } else {
-            modalHighlights.style.display = 'none';
-            document.querySelector('.modal-highlights-title').style.display = 'none';
-        }
-
-        // Populate Media (Priority: YouTube > Video > Image)
-        modalImageContainer.innerHTML = '';
+    const buildMediaItems = (project) => {
+        const items = [];
         if (project.youtubeId) {
-            modalImageContainer.innerHTML = `
-                <div class="modal-video-container">
-                    <iframe 
-                        src="https://www.youtube.com/embed/${project.youtubeId}?autoplay=1" 
-                        title="${project.title} Video Presentation"
-                        frameborder="0" 
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" 
-                        allowfullscreen
-                        loading="lazy"
-                        class="modal-video">
-                    </iframe>
-                </div>
-            `;
+            items.push({ type: 'youtube', youtubeId: project.youtubeId, title: project.title, caption: `${project.title}: video walkthrough` });
         } else if (project.video) {
-            // Autoplay video in modal
-            modalImageContainer.innerHTML = `
-                <video src="${project.video}" controls autoplay loop playsinline class="modal-video"></video>
-            `;
-            const v = modalImageContainer.querySelector('video');
-            if (v) v.playbackRate = 0.70;
-        } else if (project.image) {
-            modalImageContainer.innerHTML = `
-                <img src="${project.image}" alt="${project.title}" class="modal-image">
-            `;
-        } else {
-            modalImageContainer.innerHTML = `<div class="modal-placeholder" style="height: 200px; background: var(--bg-primary); display: flex; align-items: center; justify-content: center; color: var(--text-muted);">No Preview Available</div>`;
+            items.push({ type: 'video', src: project.video, poster: project.poster, alt: `${project.title} walkthrough video`, caption: 'Walkthrough video' });
         }
+        items.push(...(project.gallery || []).map(shot => ({ type: 'image', ...shot })));
+        if (items.length === 0 && project.image) {
+            items.push({ type: 'image', src: project.image, thumb: project.image, alt: `Screenshot of ${project.title}` });
+        }
+        return items;
+    };
 
-        // Populate Links
-        modalLinks.innerHTML = buildLinksHTML(project.links);
+    const buildMetaHTML = (project) => {
+        const parts = [buildVisibilityHTML(project)];
+        if (project.status) parts.push(`<span class="modal-meta-item">${escapeHTML(project.status)}</span>`);
+        if (project.period) parts.push(`<span class="modal-meta-item">${escapeHTML(project.period)}</span>`);
+        return parts.filter(Boolean).join('');
+    };
 
-        // Show Modal
+    const fillModalText = (project) => {
+        el.title.textContent = project.title;
+        el.subtitle.textContent = project.subtitle || project.category;
+        el.meta.innerHTML = buildMetaHTML(project);
+        el.desc.textContent = project.description;
+        el.tags.innerHTML = project.techStack
+            .map(t => `<span class="project-tag">${escapeHTML(t)}</span>`)
+            .join('');
+        const hasHighlights = (project.highlights || []).length > 0;
+        el.highlights.hidden = !hasHighlights;
+        el.highlightsTitle.hidden = !hasHighlights;
+        el.highlights.innerHTML = hasHighlights
+            ? project.highlights.map(h => `<li>${escapeHTML(h)}</li>`).join('')
+            : '';
+        el.links.innerHTML = buildLinksHTML(project.links);
+        el.note.textContent = project.note || '';
+        el.note.hidden = !project.note;
+        el.copyBtn.textContent = 'Copy link';
+    };
+
+    // UI only — history is handled by the router.
+    const openModalUI = (project) => {
+        if (!openProjectId) lastFocused = document.activeElement;
+        openProjectId = project.id;
+        fillModalText(project);
+        const items = buildMediaItems(project);
+        showGallery(items);
+        modal.classList.toggle('has-no-media', items.length === 0);
+        el.container.scrollTop = 0;
         modal.classList.add('active');
         modal.setAttribute('aria-hidden', 'false');
         document.body.classList.add('modal-open');
+        document.title = `${project.title} | Aaron Guo`;
+        modal.querySelector('.modal-close').focus({ preventScroll: true });
     };
 
-    const closeModal = () => {
+    const closeModalUI = () => {
+        if (!openProjectId) return;
+        openProjectId = null;
         modal.classList.remove('active');
         modal.setAttribute('aria-hidden', 'true');
         document.body.classList.remove('modal-open');
-
-        // Stop media playback (YouTube, Video) by clearing container
-        modalImageContainer.innerHTML = '';
+        document.title = BASE_TITLE;
+        clearGallery();
+        if (lastFocused && document.contains(lastFocused)) lastFocused.focus({ preventScroll: true });
     };
 
-    // Close on overlay click or close button
-    modal.addEventListener('click', (e) => {
-        if (e.target.closest('[data-close]') || e.target.classList.contains('modal-overlay')) {
-            closeModal();
-        }
+    const scrollToProjects = () => {
+        const section = document.getElementById('projects');
+        const top = section.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({ top, behavior: 'instant' });
+    };
+
+    const router = createProjectRouter({
+        findProject,
+        openProject: openModalUI,
+        closeProject: closeModalUI,
+        getOpenId: () => openProjectId,
+        onUnknown: () => {
+            closeModalUI();
+            history.replaceState(null, '', '#projects');
+            scrollToProjects();
+        },
     });
 
-    // Close on Escape key
+    const openProject = (projectId) => {
+        const project = findProject(projectId);
+        if (project) router.open(project);
+    };
+
+    const closeModal = () => {
+        closeModalUI();
+        router.leave();
+    };
+
+    modal.addEventListener('click', (e) => {
+        if (e.target.closest('[data-close]')) closeModal();
+    });
+
+    el.copyBtn.addEventListener('click', async () => {
+        if (!openProjectId) return;
+        const url = projectUrl(openProjectId);
+        const copied = await copyText(url);
+        el.copyBtn.textContent = copied ? 'Link copied' : url;
+        setTimeout(() => { el.copyBtn.textContent = 'Copy link'; }, COPY_FEEDBACK_MS);
+    });
+
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && modal.classList.contains('active')) {
-            closeModal();
+        if (!modal.classList.contains('active')) return;
+        if (e.key === 'Escape') {
+            if (isLightboxOpen()) closeLightbox(); else closeModal();
+            return;
         }
+        if (handleGalleryKey(e)) e.preventDefault();
     });
 
     // ── CARD INTERACTIONS (Hover + Click) ───────────────────
-    const attachCardInteractions = () => {
-        document.querySelectorAll('.project-card').forEach(card => {
-            const video = card.querySelector('video');
-            const projectId = card.dataset.projectId;
+    const attachHoverPreview = (card, video) => {
+        video.muted = true; // Required for autoplay
+        video.playbackRate = 1.0;
 
-            // 1. Hover Video Preview (Card) — Lazy Load + Poster Crossfade
-            if (video) {
-                video.muted = true; // Required for autoplay
-                video.playbackRate = 1.0; // Normal Speed
+        const poster = card.querySelector('.project-card-poster');
+        let videoInitialized = false;
+        let playPromise;
+        let hovering = false;
 
-                const poster = card.querySelector('.project-card-poster');
-                let videoInitialized = false;
-                let playPromise;
-                let hovering = false;
-
-                card.addEventListener('mouseenter', () => {
-                    hovering = true;
-
-                    // Lazy-load: upgrade preload on first hover
-                    if (!videoInitialized) {
-                        video.preload = 'auto';
-                        videoInitialized = true;
-
-                        // Wait for video to be ready before playing
-                        video.addEventListener('canplaythrough', () => {
-                            // Guard: user may have already left the card
-                            if (!hovering) return;
-
-                            // Fade poster out, reveal video
-                            if (poster) poster.classList.add('fade-out');
-                            playPromise = video.play();
-                            if (playPromise !== undefined) {
-                                playPromise.catch(() => {
-                                    // Autoplay blocked — keep poster
-                                    if (poster) poster.classList.remove('fade-out');
-                                });
-                            }
-                        }, { once: true });
-
-                        // Force the browser to start loading
-                        video.load();
-                        return;
-                    }
-
-                    // Subsequent hovers — video already loaded
-                    if (poster) poster.classList.add('fade-out');
-                    playPromise = video.play();
-                    if (playPromise !== undefined) {
-                        playPromise.catch(() => {
-                            // Interrupted by rapid mouseleave — safe to ignore
-                        });
-                    }
-                });
-
-                card.addEventListener('mouseleave', () => {
-                    hovering = false;
-
-                    // Show poster again on leave
+        const play = () => {
+            if (poster) poster.classList.add('fade-out');
+            playPromise = video.play();
+            if (playPromise !== undefined) {
+                playPromise.catch(() => {
+                    // Autoplay blocked or interrupted — keep poster
                     if (poster) poster.classList.remove('fade-out');
-
-                    if (playPromise !== undefined) {
-                        playPromise.then(() => {
-                            video.pause();
-                            video.currentTime = 0;
-                        }).catch(() => {
-                            video.pause();
-                            video.currentTime = 0;
-                        });
-                    } else {
-                        video.pause();
-                        video.currentTime = 0;
-                    }
                 });
             }
+        };
 
-            // 2. Click to Open Modal
+        card.addEventListener('mouseenter', () => {
+            hovering = true;
+            if (videoInitialized) {
+                play();
+                return;
+            }
+            // Lazy-load: upgrade preload on first hover
+            video.preload = 'auto';
+            videoInitialized = true;
+            video.addEventListener('canplaythrough', () => {
+                if (hovering) play();
+            }, { once: true });
+            video.load();
+        });
+
+        card.addEventListener('mouseleave', () => {
+            hovering = false;
+            if (poster) poster.classList.remove('fade-out');
+            const reset = () => {
+                video.pause();
+                video.currentTime = 0;
+            };
+            if (playPromise !== undefined) playPromise.then(reset).catch(reset);
+            else reset();
+        });
+    };
+
+    const attachCardInteractions = () => {
+        document.querySelectorAll('.project-card:not([data-wired])').forEach(card => {
+            card.dataset.wired = 'true';
+            const video = card.querySelector('video');
+            if (video) attachHoverPreview(card, video);
+
             card.addEventListener('click', (e) => {
                 // Ignore clicks on links inside the card (Source/Demo buttons)
                 if (e.target.closest('a')) return;
-
-                openModal(projectId);
+                openProject(card.dataset.projectId);
             });
-
-            // Add cursor pointer to indicate clickable
+            card.addEventListener('keydown', (e) => {
+                if (e.target !== card || (e.key !== 'Enter' && e.key !== ' ')) return;
+                e.preventDefault();
+                openProject(card.dataset.projectId);
+            });
+            card.setAttribute('tabindex', '0');
             card.style.cursor = 'pointer';
         });
     };
 
-    // ── INITIALIZATION ──────────────────────────────────────
-
-    let currentLimit = 4;
+    // ── GRID + PAGINATION ───────────────────────────────────
+    let currentLimit = PAGE_SIZE;
     let currentCategory = 'featured';
 
     async function updateGrid(category, isAppend = false) {
@@ -215,63 +248,41 @@ document.addEventListener('DOMContentLoaded', () => {
         const loadMoreBtnContainer = document.querySelector('.load-more-container');
         const loadMoreBtn = document.getElementById('load-more-btn');
         const showLessBtn = document.getElementById('show-less-btn');
-        
-        // Toggle the entire container
-        if (totalAvailable > 4 || currentLimit > 4) {
-            loadMoreBtnContainer.classList.remove('hidden');
-        } else {
-            loadMoreBtnContainer.classList.add('hidden');
-        }
 
-        // Toggle specific buttons
-        if (totalAvailable > currentLimit) {
-            loadMoreBtn.classList.remove('hidden');
-        } else {
-            loadMoreBtn.classList.add('hidden');
-        }
+        loadMoreBtnContainer.classList.toggle('hidden', !(totalAvailable > PAGE_SIZE || currentLimit > PAGE_SIZE));
+        loadMoreBtn.classList.toggle('hidden', !(totalAvailable > currentLimit));
+        showLessBtn.classList.toggle('hidden', !(currentLimit > PAGE_SIZE));
 
-        if (currentLimit > 4) {
-            showLessBtn.classList.remove('hidden');
-        } else {
-            showLessBtn.classList.add('hidden');
-        }
-        
         attachCardInteractions();
     }
 
-    // 1. Render Grid
-    updateGrid('featured');
-
     document.getElementById('load-more-btn').addEventListener('click', () => {
-        currentLimit += 4;
+        currentLimit += PAGE_SIZE;
         updateGrid(currentCategory, true);
     });
 
     document.getElementById('show-less-btn').addEventListener('click', () => {
-        const projectsSection = document.getElementById('projects');
-        projectsSection.scrollIntoView({ behavior: 'smooth' });
-
-        currentLimit = 4;
-        
+        document.getElementById('projects').scrollIntoView({ behavior: 'smooth' });
+        currentLimit = PAGE_SIZE;
         setTimeout(() => {
-            updateGrid(currentCategory, false); 
-        }, 300); 
+            updateGrid(currentCategory, false);
+        }, 300);
     });
 
-    // 2. Animations
+    // ── ANIMATIONS ──────────────────────────────────────────
     initFadeInObserver();
     initNavbarScroll();
     initActiveNavHighlight();
     initMobileNav();
-    // AI AGENT CONTEXT: Phrases for the crossfade
     const heroPhrases = [
-        "Full Stack Engineer",
-        "Data Infrastructure Builder",
-        "AI Systems Architect"
+        "Controls software",
+        "Operator HMIs & alarms",
+        "Plant data & telemetry",
+        "Full-stack for operations",
     ];
     initCrossfadeAnimation('hero-typed', heroPhrases);
 
-    // 3. Filter Buttons
+    // ── FILTER BUTTONS ──────────────────────────────────────
     const filterButtons = document.querySelectorAll('.filter-btn');
 
     filterButtons.forEach(btn => {
@@ -279,22 +290,17 @@ document.addEventListener('DOMContentLoaded', () => {
             // Prevent clicks during transition
             if (btn.classList.contains('disabled')) return;
 
-            // UI Toggle
             filterButtons.forEach(b => {
                 b.classList.remove('active');
-                b.classList.add('disabled'); // Lock all buttons
-                b.style.pointerEvents = 'none'; // Extra safety
+                b.classList.add('disabled');
+                b.style.pointerEvents = 'none';
             });
             btn.classList.add('active');
 
-            const category = btn.dataset.category;
+            currentLimit = PAGE_SIZE;
+            currentCategory = btn.dataset.category;
+            await updateGrid(currentCategory, false);
 
-            // Wait for Cinematic Render
-            currentLimit = 4;
-            currentCategory = category;
-            await updateGrid(category, false);
-
-            // Unlock buttons
             filterButtons.forEach(b => {
                 b.classList.remove('disabled');
                 b.style.pointerEvents = '';
@@ -302,39 +308,30 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
-    // 4. Hero Carousel — Poster-First Progressive Loading
+    // ── HERO CAROUSEL — Poster-First Progressive Loading ────
     const initHeroCarousel = () => {
         const carousel = document.getElementById('hero-carousel');
         const visual = document.querySelector('.hero-visual');
         const scene = document.querySelector('.scene');
         if (!carousel || !visual || !scene) return;
 
-        // Configuration
         const cardWidth = 260; // Must match CSS width
-        const gap = 20; // Space between cards replacement
+        const gap = 20;
 
         // Take top 5 projects for performance
         const carouselProjects = PROJECTS.slice(0, 5);
         const count = carouselProjects.length;
-
-        // Calculate Radius (Z-Translation)
         const theta = 360 / count;
         const radius = Math.round((cardWidth / 2) / Math.tan(Math.PI / count)) + gap;
 
         carouselProjects.forEach((project, i) => {
             const card = document.createElement('div');
             card.className = 'carousel-card';
+            card.style.transform = `rotateY(${theta * i}deg) translateZ(${radius}px)`;
+            card.addEventListener('click', () => openProject(project.id));
 
-            // Calculate rotation
-            const angle = theta * i;
-            card.style.transform = `rotateY(${angle}deg) translateZ(${radius}px)`;
-
-            // Interaction: Click to open modal
-            card.addEventListener('click', () => openModal(project.id));
-
-            // Populate Content — Poster-First Strategy
             if (project.video) {
-                // Layer 1: Poster image (renders immediately, ~50ms)
+                // Layer 1: Poster image (renders immediately)
                 const posterSrc = project.poster || project.image;
                 if (posterSrc) {
                     const poster = document.createElement('img');
@@ -351,57 +348,69 @@ document.addEventListener('DOMContentLoaded', () => {
                 vid.loop = true;
                 vid.playsInline = true;
                 vid.preload = 'auto';
-                // Do NOT set autoplay — we control playback via canplaythrough
                 card.appendChild(vid);
 
-                // Crossfade: when video is fully buffered, fade poster out and play
                 vid.addEventListener('canplaythrough', () => {
                     card.classList.add('video-ready');
-                    vid.play().catch(() => {
-                        // Autoplay blocked — keep poster visible
-                        card.classList.remove('video-ready');
-                    });
+                    vid.play().catch(() => card.classList.remove('video-ready'));
                 }, { once: true });
-
-                // Fallback: if video fails, keep poster visible permanently
-                vid.addEventListener('error', () => {
-                    card.classList.remove('video-ready');
-                }, { once: true });
-
+                vid.addEventListener('error', () => card.classList.remove('video-ready'), { once: true });
             } else if (project.image) {
                 const img = document.createElement('img');
                 img.src = project.image;
+                img.alt = `${project.title} preview`;
                 card.appendChild(img);
             } else {
                 card.textContent = project.title;
-                card.style.color = 'var(--text-secondary)';
-                card.style.fontFamily = 'monospace';
-                card.style.padding = '1rem';
-                card.style.textAlign = 'center';
+                card.classList.add('carousel-card--text');
             }
 
             carousel.appendChild(card);
         });
 
-        // Fluid Scaling Logic
         const handleResize = () => {
-            const containerWidth = visual.clientWidth;
-            // The carousel's total logical width is roughly 2 * radius + cardWidth
-            const totalWidth = (radius * 2) + cardWidth + 40; // with some padding
-
-            // Calculate scale proportionally
-            const scale = containerWidth / totalWidth;
-
-            // Apply scale with a safe maximum of 1.8x
+            const totalWidth = (radius * 2) + cardWidth + 40;
+            const scale = visual.clientWidth / totalWidth;
             scene.style.transform = `scale(${Math.min(scale, 1.8)})`;
         };
 
-        // Initialize and Observe
         handleResize();
-        const resizeObserver = new ResizeObserver(handleResize);
-        resizeObserver.observe(visual);
+        new ResizeObserver(handleResize).observe(visual);
     };
 
     initHeroCarousel();
 
+    // ── INITIAL RENDER + DEEP LINK ──────────────────────────
+    updateGrid('featured').then(() => {
+        const routeIsProject = location.hash.startsWith('#/projects/');
+        if (routeIsProject) scrollToProjects();
+        router.start();
+    });
 });
+
+async function copyText(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch {
+        return copyTextFallback(text);
+    }
+}
+
+function copyTextFallback(text) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    let copied = false;
+    try {
+        copied = document.execCommand('copy');
+    } catch {
+        copied = false;
+    }
+    area.remove();
+    return copied;
+}

@@ -77,8 +77,9 @@ export function initActiveNavHighlight() {
             });
         },
         {
-            threshold: 0.3,
-            rootMargin: `-${getComputedStyle(document.documentElement).getPropertyValue('--nav-height') || '64px'} 0px -40% 0px`,
+            // A thin band across the middle of the viewport, so tall sections still register.
+            threshold: 0,
+            rootMargin: '-45% 0px -50% 0px',
         }
     );
 

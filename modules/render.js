@@ -6,7 +6,8 @@
  * Pure functions — no side effects, no global state.
  */
 
-import { PROJECTS } from '../data/projects.js';
+import { PROJECTS, VISIBILITY_LABELS } from '../data/projects.js';
+import { escapeHTML } from './gallery.js';
 
 // SVG icon constants
 const ICONS = {
@@ -97,12 +98,12 @@ function buildImageHTML(project, badgeHTML = '') {
 }
 
 /**
- * Builds the HTML for project link buttons (GitHub/Demo).
+ * Builds the HTML for project link buttons (GitHub/Demo/Live).
  */
 export function buildLinksHTML(links) {
   let html = '';
   if (links.github) {
-    html += `<a href="${links.github}" target="_blank" rel="noopener noreferrer" class="project-link" title="View Source">${ICONS.github} GitHub</a>`;
+    html += `<a href="${links.github}" target="_blank" rel="noopener noreferrer" class="project-link" title="View source on GitHub">${ICONS.github} View on GitHub</a>`;
   }
   if (links.demo) {
     html += `<a href="${links.demo}" target="_blank" rel="noopener noreferrer" class="project-link" title="Watch Demo">${ICONS.demo} Demo</a>`;
@@ -111,6 +112,15 @@ export function buildLinksHTML(links) {
     html += `<a href="${links.live}" target="_blank" rel="noopener noreferrer" class="project-link" title="Visit Live Site">${ICONS.live} Live</a>`;
   }
   return html;
+}
+
+/**
+ * Visibility pill for projects without a public repo (internal, private, personal).
+ */
+export function buildVisibilityHTML(project) {
+  if (project.visibility === 'public' || !VISIBILITY_LABELS[project.visibility]) return '';
+  const label = VISIBILITY_LABELS[project.visibility];
+  return `<span class="visibility-pill visibility-pill--${project.visibility}">${escapeHTML(label)}</span>`;
 }
 
 /**
@@ -123,10 +133,7 @@ function createCard(project) {
   card.dataset.projectId = project.id; // Critical for modal lookup
   card.setAttribute('tabindex', '-1'); // For screen reader focus management
 
-  const linksHTML = buildLinksHTML(project.links);
-  const noteHTML = project.note ? `<span class="project-note">${project.note}</span>` : '';
-
-  // Badge Logic Removed (User Request)
+  const linksHTML = buildVisibilityHTML(project) + buildLinksHTML(project.links);
   const badgeHTML = '';
 
   card.innerHTML = `
@@ -142,7 +149,6 @@ function createCard(project) {
         </div>
         <div class="project-links">
           ${linksHTML}
-          ${noteHTML}
         </div>
       </div>
     </div>
