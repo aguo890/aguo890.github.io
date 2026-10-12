@@ -1,7 +1,7 @@
 /**
  * gallery.js — Project modal gallery and full-size lightbox.
  *
- * Items: { type: 'image' | 'video' | 'youtube', src, thumb, poster, alt, caption, label, youtubeId, title }
+ * Items: { type: 'image' | 'video' | 'youtube', src, thumb, poster, alt, caption, label, youtubeId, title, playbackRate }
  * One shared index drives both the in-modal stage and the lightbox.
  */
 
@@ -86,7 +86,7 @@ function renderStage() {
   state.root.querySelector('.gallery-zoom').hidden = !isImage;
 
   const video = state.root.querySelector('.gallery-media video');
-  if (video) video.playbackRate = VIDEO_PLAYBACK_RATE;
+  if (video) video.playbackRate = item.playbackRate ?? VIDEO_PLAYBACK_RATE;
 
   const caption = item.caption ? `<p class="gallery-caption-text">${escapeHTML(item.caption)}</p>` : '';
   state.root.querySelector('.gallery-caption').innerHTML = caption + labelHTML(item.label);

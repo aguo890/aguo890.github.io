@@ -29,6 +29,17 @@ import {
 const PAGE_SIZE = 4;
 const COPY_FEEDBACK_MS = 2000;
 const BASE_TITLE = document.title;
+const PROMO_VIDEO_ITEM = {
+    caption: 'Product tour, animated from the screenshots below',
+    label: 'Built from the screenshots below; each one says where its data came from.',
+    playbackRate: 1,
+};
+
+const buildVideoItem = (project) => {
+    const item = { type: 'video', src: project.video, poster: project.poster, alt: `${project.title} walkthrough video`, caption: 'Walkthrough video' };
+    if (project.videoKind !== 'promo') return item;
+    return { ...item, ...PROMO_VIDEO_ITEM, alt: `${project.title} product tour video` };
+};
 
 document.addEventListener('DOMContentLoaded', () => {
 
@@ -58,7 +69,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (project.youtubeId) {
             items.push({ type: 'youtube', youtubeId: project.youtubeId, title: project.title, caption: `${project.title}: video walkthrough` });
         } else if (project.video) {
-            items.push({ type: 'video', src: project.video, poster: project.poster, alt: `${project.title} walkthrough video`, caption: 'Walkthrough video' });
+            items.push(buildVideoItem(project));
         }
         items.push(...(project.gallery || []).map(shot => ({ type: 'image', ...shot })));
         if (items.length === 0 && project.image) {
