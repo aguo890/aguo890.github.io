@@ -293,11 +293,7 @@ export const PROJECTS = [
     video: "images/projects/job-scraping-app.mp4",
     poster: "images/projects/job-scraping-app-poster.jpg",
     gallery: [],
-    links: {
-      github: "https://github.com/aguo890/Job-Automation-Suite",
-      demo: null,
-      live: null,
-    },
+    links: { github: null, demo: null, live: null },
     note: "",
     featured: true,
   },
